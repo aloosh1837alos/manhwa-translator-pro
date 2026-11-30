@@ -95,40 +95,99 @@ function naturalSort(a, b) {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 }
 
-// ===== IMAGE SLICING (AUTO-CUT TALL MANHWA STRIPS) =====
+// ===== SMART GUTTER DETECTION (CUT ONLY ON EMPTY SPACE BETWEEN PANELS) =====
 const MAX_WIDTH = 1050;
-const SLICE_HEIGHT = 1650;
+const SLICE_HEIGHT = 2200;
 
+function findBestGutterY(canvas, minCutY, maxCutY) {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const w = canvas.width;
+  const startY = Math.max(10, Math.floor(minCutY));
+  const endY = Math.min(canvas.height - 10, Math.floor(maxCutY));
+  if (endY <= startY) return Math.min(canvas.height, Math.floor(maxCutY));
+
+  const bandH = endY - startY;
+  const imgData = ctx.getImageData(0, startY, w, bandH).data;
+  const stepX = Math.max(4, Math.floor(w / 60)); // sample ~60 points across width
+
+  let bestY = endY;
+  let bestScore = Infinity;
+
+  for (let row = 0; row < bandH; row += 2) {
+    const rowOffset = row * w * 4;
+    const r0 = imgData[rowOffset];
+    const g0 = imgData[rowOffset + 1];
+    const b0 = imgData[rowOffset + 2];
+
+    let diffSum = 0;
+    let samples = 0;
+    for (let x = stepX; x < w; x += stepX) {
+      const idx = rowOffset + x * 4;
+      diffSum += Math.abs(imgData[idx] - r0) + Math.abs(imgData[idx + 1] - g0) + Math.abs(imgData[idx + 2] - b0);
+      samples++;
+    }
+
+    const avgDiff = diffSum / Math.max(1, samples);
+    // Prefer uniform solid rows (white/black gutters) and slightly prefer lower rows to maximize slice length
+    const score = avgDiff - (row / bandH) * 0.5;
+    if (score < bestScore) {
+      bestScore = score;
+      bestY = startY + row;
+      if (avgDiff < 1.5 && row > bandH * 0.35) {
+        // Found a completely clean solid gutter
+        bestY = startY + row;
+        break;
+      }
+    }
+  }
+  return bestY;
+}
+
+function cropCanvasTop(srcCanvas, height) {
+  const c = document.createElement('canvas');
+  c.width = srcCanvas.width;
+  c.height = height;
+  c.getContext('2d').drawImage(srcCanvas, 0, 0, srcCanvas.width, height, 0, 0, srcCanvas.width, height);
+  return c;
+}
+
+// ===== IMAGE SLICING (SMART) =====
 function sliceImageElement(img, baseName) {
   const out = [];
   const scale = Math.min(1, MAX_WIDTH / img.width);
   const targetW = Math.round(img.width * scale);
   const targetH = Math.round(img.height * scale);
 
-  if (targetH <= SLICE_HEIGHT + 250) {
+  if (targetH <= SLICE_HEIGHT + 350) {
     const canvas = document.createElement('canvas');
     canvas.width = targetW;
     canvas.height = targetH;
     canvas.getContext('2d').drawImage(img, 0, 0, targetW, targetH);
-    out.push({ label: baseName, dataUrl: canvas.toDataURL('image/jpeg', 0.82) });
+    out.push({ label: baseName, dataUrl: canvas.toDataURL('image/jpeg', 0.84) });
     return out;
   }
 
   let y = 0;
   let part = 1;
   while (y < targetH) {
-    const h = Math.min(SLICE_HEIGHT, targetH - y);
-    if (h < 120 && out.length > 0) break;
-    const srcY = y / scale;
-    const srcH = h / scale;
+    const remaining = targetH - y;
+    const renderH = Math.min(SLICE_HEIGHT + 350, remaining);
+    if (renderH < 120 && out.length > 0) break;
 
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = h;
-    canvas.getContext('2d').drawImage(img, 0, srcY, img.width, srcH, 0, 0, targetW, h);
-    out.push({ label: `${baseName} (جزء ${part})`, dataUrl: canvas.toDataURL('image/jpeg', 0.82) });
+    const temp = document.createElement('canvas');
+    temp.width = targetW;
+    temp.height = renderH;
+    temp.getContext('2d').drawImage(img, 0, y / scale, img.width, renderH / scale, 0, 0, targetW, renderH);
 
-    y += SLICE_HEIGHT - 80; // slight overlap so text on borders isn't cut
+    let cutH = renderH;
+    if (remaining > SLICE_HEIGHT + 350) {
+      cutH = findBestGutterY(temp, SLICE_HEIGHT - 600, renderH - 20);
+    }
+
+    const finalCanvas = cutH < renderH ? cropCanvasTop(temp, cutH) : temp;
+    out.push({ label: `${baseName} (جزء ${part})`, dataUrl: finalCanvas.toDataURL('image/jpeg', 0.84) });
+
+    y += cutH; // Zero overlap!
     part++;
   }
   return out;
@@ -144,14 +203,14 @@ function blobToImage(blob) {
   });
 }
 
-// ===== PDF TO SLICED IMAGES (SAFARI FULL-PAGE SAFE) =====
+// ===== PDF TO SMART-SLICED IMAGES (SAFARI FULL-PAGE SAFE) =====
 async function processPDFFile(file) {
   const buf = await file.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
   const out = [];
 
   for (let p = 1; p <= pdf.numPages; p++) {
-    statusText.textContent = `📄 جاري تقطيع صفحة PDF رقم ${p} من ${pdf.numPages}...`;
+    statusText.textContent = `📄 جاري التقطيع الذكي لصفحة PDF رقم ${p} من ${pdf.numPages}...`;
     const page = await pdf.getPage(p);
     const baseVp = page.getViewport({ scale: 1 });
     const scale = Math.min(2.0, MAX_WIDTH / baseVp.width);
@@ -163,26 +222,33 @@ async function processPDFFile(file) {
     let y = 0;
     let part = 1;
     while (y < totalH) {
-      const h = Math.min(SLICE_HEIGHT, totalH - y);
-      if (h < 120 && out.length > 0) break;
+      const remaining = totalH - y;
+      const renderH = Math.min(SLICE_HEIGHT + 350, remaining);
+      if (renderH < 120 && out.length > 0) break;
 
-      const canvas = document.createElement('canvas');
-      canvas.width = totalW;
-      canvas.height = h;
-      const ctx = canvas.getContext('2d');
+      const temp = document.createElement('canvas');
+      temp.width = totalW;
+      temp.height = renderH;
+      const ctx = temp.getContext('2d');
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, totalW, h);
+      ctx.fillRect(0, 0, totalW, renderH);
 
       ctx.save();
       ctx.translate(0, -y);
       await page.render({ canvasContext: ctx, viewport: vp }).promise;
       ctx.restore();
 
-      const lbl = pdf.numPages === 1 ? `شريحة ${part}` : `صفحة ${p} - جزء ${part}`;
-      out.push({ label: lbl, dataUrl: canvas.toDataURL('image/jpeg', 0.82) });
+      let cutH = renderH;
+      if (remaining > SLICE_HEIGHT + 350) {
+        cutH = findBestGutterY(temp, SLICE_HEIGHT - 600, renderH - 20);
+      }
 
-      if (totalH <= SLICE_HEIGHT + 250) break;
-      y += SLICE_HEIGHT - 80;
+      const finalCanvas = cutH < renderH ? cropCanvasTop(temp, cutH) : temp;
+      const lbl = pdf.numPages === 1 ? `شريحة ${part}` : `صفحة ${p} - جزء ${part}`;
+      out.push({ label: lbl, dataUrl: finalCanvas.toDataURL('image/jpeg', 0.84) });
+
+      if (remaining <= SLICE_HEIGHT + 350) break;
+      y += cutH; // Zero overlap!
       part++;
     }
   }
@@ -218,7 +284,7 @@ fileInput.onchange = async e => {
   progressWrap.classList.remove('hidden');
   progressBar.style.width = '10%';
   progressPct.textContent = '...';
-  statusText.textContent = '⏳ جاري تجهيز وتقطيع صفحات الفصل...';
+  statusText.textContent = '⏳ جاري التقطيع الذكي لصفحات الفصل...';
   btnStart.disabled = true;
 
   try {
@@ -254,7 +320,7 @@ fileInput.onchange = async e => {
     }
 
     fileSummary.classList.remove('hidden');
-    fileSummaryText.textContent = `✅ تم تجهيز ${slices.length} شريحة واضحة وجاهزة للترجمة.`;
+    fileSummaryText.textContent = `✅ تم التقطيع الذكي إلى ${slices.length} شريحة نظيفة وجاهزة للترجمة.`;
     btnStart.disabled = false;
     toolbar.classList.remove('hidden');
     renderFeed();
