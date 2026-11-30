@@ -10,14 +10,14 @@ let settings = loadJSON(SETTINGS_KEY, {
   model: 'google/gemini-2.5-flash',
   delay: 0,
   glossary: '',
-  preset: 'general'
+  preset: 'general',
+  fontSize: 13
 });
 
-let slices = []; // { id, label, dataUrl, translation, status: 'pending'|'loading'|'done'|'error', error? }
+let slices = []; // { id, label, dataUrl, bubbles: [{box, ar, style}], fallbackText, status, error }
 let isRunning = false;
 let shouldStop = false;
-let showImages = true;
-let webtoonMode = true; // Default: Seamless Webtoon Mode (no gaps, floating translation)
+let showOverlays = true;
 
 function loadJSON(key, fallback) {
   try {
@@ -61,125 +61,51 @@ const setApikey = document.getElementById('set-apikey');
 const setModel = document.getElementById('set-model');
 const setDelay = document.getElementById('set-delay');
 
-// Restore saved UI preferences
 genrePreset.value = settings.preset || 'general';
 customGlossary.value = settings.glossary || '';
 genrePreset.onchange = () => { settings.preset = genrePreset.value; saveJSON(SETTINGS_KEY, settings); };
 customGlossary.oninput = () => { settings.glossary = customGlossary.value; saveJSON(SETTINGS_KEY, settings); };
 
-// ===== INJECT FLOATING TRANSLATION DRAWER & MODE TOGGLE =====
-function initWebtoonUI() {
-  // Add mode toggle button to toolbar
-  const toggleImgBtn = document.getElementById('btn-toggle-imgs');
-  if (toggleImgBtn && !document.getElementById('btn-toggle-mode')) {
-    const modeBtn = document.createElement('button');
-    modeBtn.id = 'btn-toggle-mode';
-    modeBtn.className = 'bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 px-3 py-1.5 rounded-xl text-xs font-bold text-emerald-300';
-    modeBtn.textContent = '📱 وضع متصل (مفعّل)';
-    modeBtn.onclick = () => {
-      webtoonMode = !webtoonMode;
-      modeBtn.textContent = webtoonMode ? '📱 وضع متصل (مفعّل)' : '🗂️ وضع البطاقات';
-      renderFeed();
-      syncFloatingBtn();
+// ===== INJECT OVERLAY CONTROLS (FONT SIZE & TOGGLE) =====
+function initOverlayControls() {
+  const toggleBtn = document.getElementById('btn-toggle-imgs');
+  if (toggleBtn) {
+    toggleBtn.textContent = '👁️ إخفاء/إظهار الترجمة';
+    toggleBtn.onclick = () => {
+      showOverlays = !showOverlays;
+      toggleBtn.textContent = showOverlays ? '👁️ إخفاء الترجمة' : '👁️ إظهار الترجمة';
+      document.querySelectorAll('.ar-overlay-layer').forEach(el => {
+        el.style.display = showOverlays ? 'block' : 'none';
+      });
     };
-    toggleImgBtn.parentElement.prepend(modeBtn);
-  }
 
-  // Floating Translation Button
-  if (!document.getElementById('fab-translate')) {
-    const fab = document.createElement('button');
-    fab.id = 'fab-translate';
-    fab.className = 'no-print hidden fixed bottom-5 left-5 z-40 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold px-4 py-3 rounded-2xl shadow-xl shadow-emerald-500/30 text-xs flex items-center gap-2 transition active:scale-95';
-    fab.innerHTML = '<span>💬</span><span id="fab-label">الترجمة</span>';
-    fab.onclick = openTranslationDrawer;
-    document.body.appendChild(fab);
-  }
+    if (!document.getElementById('btn-font-minus')) {
+      const wrap = document.createElement('div');
+      wrap.className = 'flex items-center gap-1';
+      wrap.innerHTML = `
+        <button id="btn-font-minus" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2.5 py-1.5 rounded-xl text-xs font-bold text-slate-200">A-</button>
+        <button id="btn-font-plus" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2.5 py-1.5 rounded-xl text-xs font-bold text-slate-200">A+</button>
+      `;
+      toggleBtn.parentElement.appendChild(wrap);
 
-  // Translation Bottom Drawer
-  if (!document.getElementById('trans-drawer')) {
-    const drawer = document.createElement('div');
-    drawer.id = 'trans-drawer';
-    drawer.className = 'no-print fixed inset-0 z-50 hidden';
-    drawer.innerHTML = `
-      <div id="trans-backdrop" class="absolute inset-0 bg-black/65 backdrop-blur-xs"></div>
-      <div class="absolute bottom-0 inset-x-0 max-w-3xl mx-auto bg-slate-950 border-t border-slate-800 rounded-t-3xl max-h-[75vh] flex flex-col shadow-2xl">
-        <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between shrink-0">
-          <div class="flex items-center gap-2">
-            <span class="text-emerald-400 font-extrabold text-sm">💬 ترجمة الفصل</span>
-            <span id="drawer-count" class="text-[11px] text-slate-400"></span>
-          </div>
-          <button id="close-drawer" class="w-8 h-8 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 text-lg flex items-center justify-center">&times;</button>
-        </div>
-        <div id="drawer-content" class="flex-1 overflow-y-auto p-4 space-y-3 text-sm leading-relaxed"></div>
-      </div>
-    `;
-    document.body.appendChild(drawer);
-    document.getElementById('trans-backdrop').onclick = closeTranslationDrawer;
-    document.getElementById('close-drawer').onclick = closeTranslationDrawer;
+      document.getElementById('btn-font-minus').onclick = () => {
+        settings.fontSize = Math.max(9, (settings.fontSize || 13) - 1);
+        saveJSON(SETTINGS_KEY, settings);
+        applyFontSize();
+      };
+      document.getElementById('btn-font-plus').onclick = () => {
+        settings.fontSize = Math.min(22, (settings.fontSize || 13) + 1);
+        saveJSON(SETTINGS_KEY, settings);
+        applyFontSize();
+      };
+    }
   }
 }
 
-function syncFloatingBtn() {
-  const fab = document.getElementById('fab-translate');
-  if (!fab) return;
-  if (webtoonMode && slices.length > 0) {
-    fab.classList.remove('hidden');
-    const doneCount = slices.filter(s => s.status === 'done').length;
-    const lbl = document.getElementById('fab-label');
-    if (lbl) lbl.textContent = doneCount ? `الترجمة (${doneCount}/${slices.length})` : 'الترجمة';
-  } else {
-    fab.classList.add('hidden');
-  }
-}
-
-function openTranslationDrawer() {
-  renderDrawerContent();
-  document.getElementById('trans-drawer').classList.remove('hidden');
-}
-
-function closeTranslationDrawer() {
-  document.getElementById('trans-drawer').classList.add('hidden');
-}
-
-function renderDrawerContent() {
-  const box = document.getElementById('drawer-content');
-  const countEl = document.getElementById('drawer-count');
-  if (!box) return;
-
-  const doneCount = slices.filter(s => s.status === 'done').length;
-  if (countEl) countEl.textContent = `(${doneCount} / ${slices.length} مترجم)`;
-
-  if (!slices.length) {
-    box.innerHTML = '<div class="text-center text-slate-500 py-8 text-xs">لا توجد صفحات بعد.</div>';
-    return;
-  }
-
-  box.innerHTML = slices.map(s => {
-    let content = '<span class="text-slate-500 text-xs">بانتظار الترجمة...</span>';
-    if (s.status === 'loading') content = '<span class="text-cyan-300 text-xs animate-pulse">🤖 جاري الترجمة...</span>';
-    else if (s.status === 'error') content = `<span class="text-rose-400 text-xs">⚠️ ${esc(s.error)}</span>`;
-    else if (s.translation) content = `<div class="whitespace-pre-wrap text-slate-100">${esc(s.translation)}</div>`;
-
-    return `
-      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-1.5">
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-[11px] font-extrabold text-emerald-400">#${s.id + 1} — ${esc(s.label)}</span>
-          <button data-retry-id="${s.id}" class="drawer-retry bg-slate-800 hover:bg-slate-700 text-slate-300 px-2 py-0.5 rounded-lg text-[10px] font-bold">🔄 إعادة</button>
-        </div>
-        ${content}
-      </div>
-    `;
-  }).join('');
-
-  box.querySelectorAll('.drawer-retry').forEach(btn => {
-    btn.onclick = async () => {
-      const s = slices.find(x => x.id === Number(btn.dataset.retryId));
-      if (s) {
-        if (!settings.apiKey) return openSettings();
-        await translateSingleSlice(s);
-        renderDrawerContent();
-      }
-    };
+function applyFontSize() {
+  const sz = `${settings.fontSize || 13}px`;
+  document.querySelectorAll('.ar-bubble-box').forEach(el => {
+    el.style.fontSize = sz;
   });
 }
 
@@ -212,9 +138,9 @@ function naturalSort(a, b) {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 }
 
-// ===== IMAGE PROCESSING (NO SLICING FOR REGULAR IMAGES) =====
+// ===== IMAGE & PDF PROCESSING (SEAMLESS) =====
 const MAX_WIDTH = 1050;
-const PDF_CHUNK_HEIGHT = 2200; // Internal canvas chunk for massive Safari PDFs (displayed seamlessly with 0 gap)
+const PDF_CHUNK_HEIGHT = 2000;
 
 function processRegularImage(img, baseName) {
   const scale = Math.min(1, MAX_WIDTH / img.width);
@@ -238,7 +164,6 @@ function blobToImage(blob) {
   });
 }
 
-// ===== PDF PROCESSING (SEAMLESS ZERO-OVERLAP RENDERING) =====
 async function processPDFFile(file) {
   const buf = await file.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
@@ -275,14 +200,13 @@ async function processPDFFile(file) {
       const lbl = pdf.numPages === 1 ? `جزء ${part}` : `صفحة ${p} (${part})`;
       out.push({ label: lbl, dataUrl: canvas.toDataURL('image/jpeg', 0.85) });
 
-      y += h; // Zero overlap so images connect seamlessly!
+      y += h;
       part++;
     }
   }
   return out;
 }
 
-// ===== ZIP PROCESSING (NO SLICING) =====
 async function processZIPFile(file) {
   const zip = await JSZip.loadAsync(file);
   const imgNames = Object.keys(zip.files)
@@ -311,7 +235,7 @@ fileInput.onchange = async e => {
   progressWrap.classList.remove('hidden');
   progressBar.style.width = '15%';
   progressPct.textContent = '...';
-  statusText.textContent = '⏳ جاري تجهيز الفصل بالوضع المتصل...';
+  statusText.textContent = '⏳ جاري تجهيز صفحات الفصل...';
   btnStart.disabled = true;
 
   try {
@@ -335,7 +259,8 @@ fileInput.onchange = async e => {
       id: idx,
       label: item.label,
       dataUrl: item.dataUrl,
-      translation: '',
+      bubbles: [],
+      fallbackText: '',
       status: 'pending',
       error: ''
     }));
@@ -347,11 +272,10 @@ fileInput.onchange = async e => {
     }
 
     fileSummary.classList.remove('hidden');
-    fileSummaryText.textContent = `✅ جاهز بالوضع المتصل (${slices.length} صفحة/جزء بدون فواصل).`;
+    fileSummaryText.textContent = `✅ جاهز للترجمة المباشرة فوق الفقاعات (${slices.length} صفحة/جزء).`;
     btnStart.disabled = false;
     toolbar.classList.remove('hidden');
     renderFeed();
-    syncFloatingBtn();
   } catch (err) {
     progressWrap.classList.add('hidden');
     alert(`تعذر قراءة الملف: ${err.message}`);
@@ -367,86 +291,87 @@ btnClearFiles.onclick = () => {
   progressWrap.classList.add('hidden');
   readerFeed.innerHTML = '';
   btnStart.disabled = true;
-  syncFloatingBtn();
 };
 
-// ===== RENDER READER FEED (WEBTOON MODE vs CARDS MODE) =====
+// ===== RENDER SEAMLESS FEED WITH DIRECT BUBBLE OVERLAYS =====
 function renderFeed() {
   readerFeed.innerHTML = '';
-
-  if (webtoonMode) {
-    readerFeed.className = 'rounded-2xl overflow-hidden bg-black';
-    slices.forEach(s => {
-      if (!showImages) return;
-      const img = document.createElement('img');
-      img.src = s.dataUrl;
-      img.className = 'w-full h-auto block m-0 p-0 border-0';
-      img.loading = 'lazy';
-      readerFeed.appendChild(img);
-    });
-    if (!showImages) {
-      readerFeed.className = 'space-y-3';
-      readerFeed.innerHTML = '<div class="text-center text-slate-400 text-xs py-6">الصور مخفية — اضغط على زر 💬 الترجمة بالأسفل لقراءة الحوارات.</div>';
-    }
-    return;
-  }
-
-  // Cards Mode
-  readerFeed.className = 'space-y-4';
+  readerFeed.className = 'rounded-2xl overflow-hidden bg-black shadow-2xl';
   slices.forEach(s => {
-    const card = document.createElement('article');
-    card.id = `slice-card-${s.id}`;
-    card.className = 'print-card bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden';
-    card.innerHTML = buildCardInnerHTML(s);
-    readerFeed.appendChild(card);
-    bindCardEvents(card, s);
+    const wrap = document.createElement('div');
+    wrap.id = `slice-wrap-${s.id}`;
+    wrap.className = 'relative w-full m-0 p-0 bg-black';
+    wrap.innerHTML = buildSliceHTML(s);
+    readerFeed.appendChild(wrap);
+    bindSliceEvents(wrap, s);
   });
 }
 
-function updateCard(s) {
-  syncFloatingBtn();
-  const drawerOpen = !document.getElementById('trans-drawer')?.classList.contains('hidden');
-  if (drawerOpen) renderDrawerContent();
-
-  if (webtoonMode) return;
-  const card = document.getElementById(`slice-card-${s.id}`);
-  if (!card) return;
-  card.innerHTML = buildCardInnerHTML(s);
-  bindCardEvents(card, s);
+function updateSliceDOM(s) {
+  const wrap = document.getElementById(`slice-wrap-${s.id}`);
+  if (!wrap) return;
+  wrap.innerHTML = buildSliceHTML(s);
+  bindSliceEvents(wrap, s);
 }
 
-function buildCardInnerHTML(s) {
-  let badge = '<span class="text-[10px] bg-slate-800 text-slate-400 px-2 py-0.5 rounded-lg">بانتظار الترجمة</span>';
-  if (s.status === 'loading') badge = '<span class="text-[10px] bg-cyan-500/20 text-cyan-300 px-2 py-0.5 rounded-lg animate-pulse">🤖 جاري الترجمة...</span>';
-  if (s.status === 'done') badge = '<span class="text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-lg">✅ مترجم</span>';
-  if (s.status === 'error') badge = '<span class="text-[10px] bg-rose-500/20 text-rose-300 px-2 py-0.5 rounded-lg">⚠️ خطأ</span>';
+function buildBubblesHTML(bubbles) {
+  if (!Array.isArray(bubbles) || !bubbles.length) return '';
+  const fontSize = settings.fontSize || 13;
 
-  let bodyHtml = '<div class="text-xs text-slate-500">لم تُترجم هذه الصفحة بعد.</div>';
-  if (s.status === 'loading') {
-    bodyHtml = '<div class="text-xs text-cyan-300">جاري قراءة الفقاعات وترجمتها للعربية...</div>';
-  } else if (s.status === 'error') {
-    bodyHtml = `<div class="text-xs text-rose-300">⚠️ ${esc(s.error)}</div>`;
-  } else if (s.translation) {
-    bodyHtml = `<div class="print-text text-sm leading-relaxed whitespace-pre-wrap text-slate-100">${esc(s.translation)}</div>`;
-  }
+  return bubbles.map(b => {
+    const box = b.box_2d || b.box;
+    if (!Array.isArray(box) || box.length !== 4 || !b.ar) return '';
+    const [ymin, xmin, ymax, xmax] = box.map(Number);
+    const top = Math.max(0, Math.min(98, ymin / 10));
+    const left = Math.max(0, Math.min(95, xmin / 10));
+    const width = Math.max(12, Math.min(100 - left, (xmax - xmin) / 10));
+    const height = Math.max(3, Math.min(100 - top, (ymax - ymin) / 10));
+
+    let styleClass = 'bg-white text-slate-950 border border-slate-300/90 rounded-2xl shadow-md';
+    if (b.style === 'dark') {
+      styleClass = 'bg-slate-950/95 text-white border border-slate-700 rounded-2xl shadow-lg';
+    } else if (b.style === 'narration') {
+      styleClass = 'bg-amber-50/95 text-slate-950 border-2 border-slate-800 rounded-md shadow-md';
+    }
+
+    return `
+      <div class="ar-bubble-box absolute flex items-center justify-center text-center font-extrabold leading-snug px-2 py-1 select-text ${styleClass}"
+           style="top:${top}%; left:${left}%; width:${width}%; min-height:${height}%; font-size:${fontSize}px; direction:rtl; z-index:10; word-break:break-word;">
+        <span>${esc(b.ar)}</span>
+      </div>
+    `;
+  }).join('');
+}
+
+function buildSliceHTML(s) {
+  const loadingBadge = s.status === 'loading'
+    ? `<div class="no-print absolute top-2 right-2 z-20 bg-cyan-500/90 text-slate-950 text-[11px] font-extrabold px-2.5 py-1 rounded-xl shadow animate-pulse">🤖 جاري ترجمة هذا الجزء...</div>`
+    : '';
+
+  const errorBadge = s.status === 'error'
+    ? `<div class="no-print absolute top-2 right-2 z-20 bg-rose-600/95 text-white text-[11px] font-bold px-3 py-1.5 rounded-xl shadow flex items-center gap-2">
+         <span>⚠️ ${esc(s.error)}</span>
+         <button class="retry-slice-btn bg-white text-rose-700 px-2 py-0.5 rounded-lg text-[10px] font-extrabold">إعادة</button>
+       </div>`
+    : '';
+
+  const fallbackBar = s.fallbackText
+    ? `<div class="ar-overlay-layer bg-slate-900/95 border-y border-slate-800 p-3 text-sm text-slate-100 whitespace-pre-wrap leading-relaxed" style="display:${showOverlays ? 'block' : 'none'};">${esc(s.fallbackText)}</div>`
+    : '';
 
   return `
-    <div class="no-print px-3.5 py-2 bg-slate-950/70 border-b border-slate-800 flex items-center justify-between gap-2">
-      <span class="text-xs font-extrabold text-slate-300">#${s.id + 1} — ${esc(s.label)}</span>
-      <div class="flex items-center gap-2">
-        ${badge}
-        <button class="retry-btn bg-slate-800 hover:bg-slate-700 text-slate-200 px-2 py-1 rounded-lg text-[10px] font-bold">🔄 ترجمة هذه فقط</button>
-      </div>
+    ${loadingBadge}
+    ${errorBadge}
+    <img src="${s.dataUrl}" class="w-full h-auto block m-0 p-0 border-0" loading="lazy" />
+    <div class="ar-overlay-layer absolute inset-0 pointer-events-none" style="display:${showOverlays ? 'block' : 'none'};">
+      ${buildBubblesHTML(s.bubbles)}
     </div>
-    ${showImages ? `<div class="bg-black flex justify-center"><img src="${s.dataUrl}" class="max-w-full h-auto block" loading="lazy" /></div>` : ''}
-    <div class="p-4 bg-slate-900/95 border-t border-slate-800">
-      ${bodyHtml}
-    </div>
+    ${fallbackBar}
   `;
 }
 
-function bindCardEvents(card, s) {
-  const retryBtn = card.querySelector('.retry-btn');
+function bindSliceEvents(wrap, s) {
+  const retryBtn = wrap.querySelector('.retry-slice-btn');
   if (retryBtn) {
     retryBtn.onclick = async () => {
       if (!settings.apiKey) return openSettings();
@@ -455,30 +380,36 @@ function bindCardEvents(card, s) {
   }
 }
 
-// ===== TRANSLATION SYSTEM PROMPT =====
+// ===== OVERLAY BOUNDING-BOX SYSTEM PROMPT =====
 function buildSystemPrompt() {
   const presets = {
-    general: 'استخدم عربية فصحى سلسة وطبيعية تناسب حوارات المانهوا والمانغا.',
-    baseball: 'هذا العمل رياضي عن البيسبول (مثل Winning Shot). ترجم مصطلحات البيسبول بدقة طبيعية مفهومة (مثل: الرامي/Pitcher، الملتقط/Catcher، الضارب/Batter، سترايك، هوم ران، الكرة السريعة، الكرة المنحنية، الشوط/Inning).',
-    murim: 'هذا العمل من تصنيف الموريم والفنون القتالية. استخدم مصطلحات الموريم الأصيلة (طائفة، طاقة داخلية/تشي، فنون السيف، الزعيم، الطائفة الشيطانية).',
-    fantasy: 'هذا العمل فانتازيا/أبراج/نظام. حافظ على وضوح رسائل النظام (System Windows) بين أقواس [ ] وترجم المهارات والمستويات بدقة.',
-    school: 'هذا العمل مدرسي/قتال شوارع/نفسي. اجعل الحوارات حادة وطبيعية ومناسبة لنبرة الشخصيات.'
+    general: 'استخدم عربية فصحى سلسة وطبيعية تناسب حوارات المانهوا.',
+    baseball: 'هذا العمل رياضي عن البيسبول (مثل Winning Shot). ترجم مصطلحات البيسبول بدقة طبيعية (الرامي، الملتقط، الضارب، سترايك، هوم ران، الكرة السريعة، الشوط).',
+    murim: 'هذا العمل موريم وفنون قتالية. استخدم مصطلحات الموريم الأصيلة (طائفة، تشي، طاقة داخلية، فنون السيف، الطائفة الشيطانية).',
+    fantasy: 'هذا العمل فانتازيا وأبراج ونظام. حافظ على وضوح رسائل النظام وترجم المهارات بدقة.',
+    school: 'هذا العمل مدرسي/نفسي/قتال شوارع. اجعل الحوارات حادة وطبيعية.'
   };
 
   const presetNote = presets[genrePreset.value] || presets.general;
   const glossaryNote = customGlossary.value.trim()
-    ? `\nمعلومات ومصطلحات ثبتها المستخدم (التزم بها تماماً):\n${customGlossary.value.trim()}`
+    ? `\nمصطلحات وأسماء شخصيات ثابتة: ${customGlossary.value.trim()}`
     : '';
 
-  return `أنت مترجم محترف للمانهوا الكورية والمانها الصينية والمانغا اليابانية إلى اللغة العربية.
-مهمتك: قراءة كل النصوص داخل الصورة المرفقة بالترتيب الصحيح (من الأعلى للأسفل) وترجمتها إلى العربية بدقة وسلاسة.
+  return `You are a professional Manhwa/Manga visual translator and bubble detector.
+Task: Detect EVERY speech bubble, thought bubble, and narration box in the image, return its exact 2D bounding box in 0-1000 normalized coordinates [ymin, xmin, ymax, xmax], and translate its text into natural Arabic.
 
-القواعد الصارمة:
+Rules:
 1. ${presetNote}${glossaryNote}
-2. رتب الحوارات حسب تسلسلها في المشهد من الأعلى للأسفل على شكل نقاط واضحة:
-   - اكتب كل فقاعة حوار في سطر مستقل (مثلاً: • [حوار] أو • [تفكير] أو • [صندوق سرد] أو • [لافتة/مؤثر صوتي مهم]).
-3. لا تضف أي مقدمات أو شروحات جانبية أو اعتذارات (ابدأ بالترجمة فوراً).
-4. إذا كانت الصورة عبارة عن مشهد رسم فقط ولا تحتوي على أي نص، اكتب فقط: (مشهد صامت بدون حوار).`;
+2. Output ONLY a valid JSON array (no markdown, no explanation):
+[
+  {"box_2d": [ymin, xmin, ymax, xmax], "ar": "الترجمة العربية هنا", "style": "white"}
+]
+3. "style" must be:
+   - "white" for standard white/light speech or thought bubbles.
+   - "dark" for black/dark speech bubbles.
+   - "narration" for rectangular narration/caption boxes.
+4. Keep the Arabic translation concise so it fits nicely inside the bubble box.
+5. If there is no text in the image, return an empty array: []`;
 }
 
 // ===== DUAL API CALL (OPENROUTER & DIRECT GEMINI) =====
@@ -492,8 +423,8 @@ async function callVisionAPI(dataUrl, prevContext = '') {
   const rawModel = (settings.model || 'google/gemini-2.5-flash').trim();
   const sysPrompt = buildSystemPrompt();
   const userText = prevContext
-    ? `ترجم كل النصوص والفقاعات في هذه الصورة إلى العربية.\n(سياق آخر حوارين من الجزء السابق للحفاظ على الترابط فقط، لا تعِد ترجمتهما:\n${prevContext})`
-    : 'ترجم كل النصوص والفقاعات في هذه الصورة إلى العربية بالترتيب من الأعلى للأسفل.';
+    ? `Detect all speech bubbles & narration boxes and translate them to Arabic as JSON.\n(Previous context for continuity only: ${prevContext})`
+    : 'Detect all speech bubbles & narration boxes and translate them to Arabic as JSON.';
 
   // 1) Direct Gemini API
   if (!apiKey.startsWith('sk-or-')) {
@@ -505,6 +436,7 @@ async function callVisionAPI(dataUrl, prevContext = '') {
 
     const payload = {
       systemInstruction: { parts: [{ text: sysPrompt }] },
+      generationConfig: { responseMimeType: 'application/json' },
       contents: [{
         role: 'user',
         parts: [
@@ -522,7 +454,7 @@ async function callVisionAPI(dataUrl, prevContext = '') {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data?.error?.message || 'خطأ من Gemini API');
-    return data?.candidates?.[0]?.content?.parts?.map(p => p.text).join('').trim() || '(مشهد صامت بدون حوار)';
+    return data?.candidates?.[0]?.content?.parts?.map(p => p.text).join('').trim() || '[]';
   }
 
   // 2) OpenRouter API
@@ -548,21 +480,37 @@ async function callVisionAPI(dataUrl, prevContext = '') {
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error?.message || 'خطأ من OpenRouter');
-  return data?.choices?.[0]?.message?.content?.trim() || '(مشهد صامت بدون حوار)';
+  return data?.choices?.[0]?.message?.content?.trim() || '[]';
+}
+
+function parseBubblesResponse(raw) {
+  const cleaned = raw.replace(/```json/gi, '').replace(/```/g, '').trim();
+  const match = cleaned.match(/\[[\s\S]*\]/);
+  if (match) {
+    try {
+      const arr = JSON.parse(match[0]);
+      if (Array.isArray(arr)) return { bubbles: arr, fallbackText: '' };
+    } catch {}
+  }
+  // Fallback if model returned plain text
+  return { bubbles: [], fallbackText: cleaned === '[]' ? '' : cleaned };
 }
 
 async function translateSingleSlice(s, prevContext = '') {
   s.status = 'loading';
   s.error = '';
-  updateCard(s);
+  updateSliceDOM(s);
   try {
-    s.translation = await callVisionAPI(s.dataUrl, prevContext);
+    const raw = await callVisionAPI(s.dataUrl, prevContext);
+    const parsed = parseBubblesResponse(raw);
+    s.bubbles = parsed.bubbles;
+    s.fallbackText = parsed.fallbackText;
     s.status = 'done';
   } catch (err) {
     s.status = 'error';
     s.error = err.message;
   }
-  updateCard(s);
+  updateSliceDOM(s);
 }
 
 // ===== BATCH TRANSLATION LOOP =====
@@ -583,19 +531,19 @@ btnStart.onclick = async () => {
     if (shouldStop) break;
     const s = slices[i];
     if (s.status === 'done') {
-      lastContext = s.translation.slice(-220);
+      const txt = s.bubbles.map(b => b.ar).join(' | ') || s.fallbackText;
+      if (txt) lastContext = txt.slice(-180);
       continue;
     }
 
     const pct = Math.round(((i + 1) / slices.length) * 100);
-    statusText.textContent = `🤖 جاري ترجمة الجزء ${i + 1} من ${slices.length}...`;
+    statusText.textContent = `🤖 جاري ترجمة الجزء ${i + 1} من ${slices.length} ووضعها فوق الفقاعات...`;
     progressPct.textContent = `${pct}%`;
     progressBar.style.width = `${pct}%`;
 
     await translateSingleSlice(s, lastContext);
-    if (s.status === 'done' && !s.translation.includes('مشهد صامت')) {
-      lastContext = s.translation.slice(-220);
-    }
+    const txt = s.bubbles.map(b => b.ar).join(' | ') || s.fallbackText;
+    if (txt) lastContext = txt.slice(-180);
 
     if (delayMs > 0 && i < slices.length - 1 && !shouldStop) {
       statusText.textContent = `⏳ انتظار ${settings.delay} ثوانٍ لتجنب حد السرعة...`;
@@ -606,20 +554,18 @@ btnStart.onclick = async () => {
   isRunning = false;
   btnStart.disabled = false;
   btnStop.classList.add('hidden');
-  statusText.textContent = shouldStop ? '⏹️ تم إيقاف الترجمة (تقدر تكمل من نفس النقطة بالضغط على ابدأ).' : '✅ اكتملت ترجمة الفصل بالكامل! اضغط زر 💬 الترجمة بالأسفل.';
+  statusText.textContent = shouldStop ? '⏹️ تم الإيقاف (تقدر تكمل بالضغط على ابدأ).' : '✅ اكتملت الترجمة المباشرة فوق الفقاعات!';
 };
 
 btnStop.onclick = () => { shouldStop = true; };
 
-// ===== TOOLBAR ACTIONS (TOGGLE IMAGES + EXPORT TXT / HTML / PDF) =====
-document.getElementById('btn-toggle-imgs').onclick = () => {
-  showImages = !showImages;
-  renderFeed();
-};
-
+// ===== EXPORT TXT / OFFLINE HTML / PDF =====
 document.getElementById('btn-export-txt').onclick = () => {
   if (!slices.length) return;
-  const txt = slices.map((s, i) => `=== #${i + 1} (${s.label}) ===\n${s.translation || '(غير مترجم)'}\n`).join('\n');
+  const txt = slices.map((s, i) => {
+    const lines = s.bubbles.length ? s.bubbles.map(b => `• ${b.ar}`).join('\n') : (s.fallbackText || '(مشهد صامت)');
+    return `=== #${i + 1} (${s.label}) ===\n${lines}\n`;
+  }).join('\n');
   const blob = new Blob([txt], { type: 'text/plain;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -629,23 +575,34 @@ document.getElementById('btn-export-txt').onclick = () => {
 
 document.getElementById('btn-export-html').onclick = () => {
   if (!slices.length) return;
-  const body = slices.map((s, i) => `
-    <div style="background:#0f172a;border:1px solid #1e293b;border-radius:16px;margin-bottom:20px;overflow:hidden;">
-      <div style="padding:8px 14px;background:#020617;color:#94a3b8;font-size:12px;font-weight:bold;">#${i + 1} — ${esc(s.label)}</div>
-      <img src="${s.dataUrl}" style="width:100%;display:block;" />
-      <div style="padding:16px;white-space:pre-wrap;line-height:1.8;font-size:15px;color:#f1f5f9;">${esc(s.translation || '(غير مترجم)')}</div>
-    </div>
-  `).join('');
+  const fontSize = settings.fontSize || 13;
+  const body = slices.map(s => {
+    const bubblesHtml = (s.bubbles || []).map(b => {
+      const box = b.box_2d || b.box;
+      if (!Array.isArray(box) || box.length !== 4 || !b.ar) return '';
+      const [ymin, xmin, ymax, xmax] = box.map(Number);
+      const top = Math.max(0, Math.min(98, ymin / 10));
+      const left = Math.max(0, Math.min(95, xmin / 10));
+      const width = Math.max(12, Math.min(100 - left, (xmax - xmin) / 10));
+      const height = Math.max(3, Math.min(100 - top, (ymax - ymin) / 10));
+      const bg = b.style === 'dark' ? '#020617' : (b.style === 'narration' ? '#fffbeb' : '#ffffff');
+      const color = b.style === 'dark' ? '#ffffff' : '#020617';
+      const border = b.style === 'narration' ? '2px solid #1e293b' : '1px solid #cbd5e1';
+      const radius = b.style === 'narration' ? '6px' : '16px';
+      return `<div style="position:absolute;top:${top}%;left:${left}%;width:${width}%;min-height:${height}%;background:${bg};color:${color};border:${border};border-radius:${radius};display:flex;align-items:center;justify-content:center;text-align:center;font-weight:800;font-size:${fontSize}px;padding:4px 8px;box-sizing:border-box;line-height:1.35;direction:rtl;">${esc(b.ar)}</div>`;
+    }).join('');
+    return `<div style="position:relative;width:100%;margin:0;padding:0;"><img src="${s.dataUrl}" style="width:100%;display:block;" />${bubblesHtml}</div>`;
+  }).join('');
 
-  const fullHtml = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>فصل مترجم</title></head><body style="margin:0;padding:16px;background:#020617;font-family:system-ui,sans-serif;"><div style="max-width:760px;margin:0 auto;">${body}</div></body></html>`;
+  const fullHtml = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>فصل مترجم</title></head><body style="margin:0;background:#000;font-family:system-ui,sans-serif;"><div style="max-width:760px;margin:0 auto;">${body}</div></body></html>`;
   const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `chapter-offline-${new Date().toISOString().slice(0, 10)}.html`;
+  a.download = `chapter-translated-offline-${new Date().toISOString().slice(0, 10)}.html`;
   a.click();
 };
 
 document.getElementById('btn-print-pdf').onclick = () => window.print();
 
 // Init
-initWebtoonUI();
+initOverlayControls();
