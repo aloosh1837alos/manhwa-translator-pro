@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Manhwa Translator Pro — مترجم الفصول الذكي</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <style>
+    body { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    @media print {
+      .no-print { display: none !important; }
+      body { background: #fff !important; color: #000 !important; }
+      .print-card { break-inside: avoid; border: 1px solid #ddd !important; background: #fff !important; color: #000 !important; }
+      .print-text { color: #111 !important; }
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen pb-16">
+
+  <!-- Header -->
+  <header class="no-print sticky top-0 z-30 bg-slate-950/90 backdrop-blur border-b border-slate-800 px-4 py-3">
+    <div class="max-w-3xl mx-auto flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5">
+        <div class="w-9 h-9 rounded-xl bg-emerald-500 text-slate-950 font-black flex items-center justify-center text-sm shadow-lg shadow-emerald-500/20">تر</div>
+        <div>
+          <h1 class="font-extrabold text-sm text-white leading-tight">مترجم الفصول الذكي</h1>
+          <p class="text-[11px] text-slate-400">ترجمة المانهوا الخام (صور • PDF • ZIP)</p>
+        </div>
+      </div>
+      <button id="btn-settings" class="bg-slate-900 hover:bg-slate-800 border border-slate-700 px-3 py-2 rounded-xl text-xs font-bold text-slate-200 flex items-center gap-1.5 transition">
+        <span>⚙️</span><span>الإعدادات</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="max-w-3xl mx-auto px-3.5 pt-4 space-y-4">
+
+    <!-- Upload & Context Card -->
+    <section class="no-print bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3.5">
+      <div class="space-y-1.5">
+        <label class="block text-xs font-extrabold text-emerald-400">1. ارفع الفصل (صور متعددة، ملف PDF من الآيفون، أو ZIP):</label>
+        <label for="file-input" class="flex flex-col items-center justify-center gap-1.5 border-2 border-dashed border-slate-700 hover:border-emerald-500/70 bg-slate-950/70 rounded-2xl p-5 cursor-pointer transition text-center">
+          <span class="text-2xl">📂</span>
+          <span class="text-xs font-bold text-white">اضغط لاختيار الصور أو ملف PDF / ZIP</span>
+          <span class="text-[11px] text-slate-400">يتم الترتيب وتقطيع الصور الطويلة تلقائياً لقراءة أدق</span>
+        </label>
+        <input id="file-input" type="file" multiple accept="image/*,.pdf,.zip,application/pdf,application/zip" class="hidden" />
+        <div id="file-summary" class="hidden bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-cyan-300 flex items-center justify-between gap-2">
+          <span id="file-summary-text"></span>
+          <button id="btn-clear-files" class="text-rose-400 hover:text-rose-300 font-bold text-[11px] shrink-0">مسح ✕</button>
+        </div>
+      </div>
+
+      <!-- Preset & Custom Glossary -->
+      <div class="space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <label class="text-xs font-extrabold text-cyan-400">2. نوع العمل والمصطلحات (لترجمة دقيقة):</label>
+          <select id="genre-preset" class="bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-[11px] font-bold text-slate-200">
+            <option value="general">عام (مانهوا / مانها / مانغا)</option>
+            <option value="baseball">⚾ رياضي / بيسبول (مثل Winning Shot)</option>
+            <option value="murim">⚔️ موريم وفنون قتالية</option>
+            <option value="fantasy">🧙‍♂️ فانتازيا وأبراج ونظام</option>
+            <option value="school">🎓 مدرسي وقتال شوارع / نفسي</option>
+          </select>
+        </div>
+        <textarea id="custom-glossary" rows="2" placeholder="اختياري: اكتب اسم العمل أو أسماء الشخصيات لتثبيتها (مثلاً: Winning Shot، البطل اسمه شيون...)" class="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"></textarea>
+      </div>
+
+      <!-- Action Buttons -->
+      <div class="flex gap-2">
+        <button id="btn-start" disabled class="flex-1 bg-emerald-500 disabled:opacity-40 hover:bg-emerald-400 text-slate-950 font-extrabold py-3 rounded-xl text-xs transition">
+          🚀 ابدأ ترجمة الفصل
+        </button>
+        <button id="btn-stop" class="hidden bg-rose-500/20 border border-rose-500/40 text-rose-300 font-extrabold px-4 py-3 rounded-xl text-xs">
+          ⏹️ إيقاف
+        </button>
+      </div>
+
+      <!-- Progress Bar -->
+      <div id="progress-wrap" class="hidden space-y-1.5">
+        <div class="flex items-center justify-between text-[11px]">
+          <span id="status-text" class="text-slate-300 font-bold">جاري التجهيز...</span>
+          <span id="progress-pct" class="text-emerald-400 font-extrabold">0%</span>
+        </div>
+        <div class="w-full h-2 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
+          <div id="progress-bar" class="h-full bg-emerald-500 transition-all duration-300" style="width:0%"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Export & View Controls -->
+    <section id="toolbar" class="no-print hidden bg-slate-900 border border-slate-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        <button id="btn-toggle-imgs" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 rounded-xl text-xs font-bold text-slate-200">
+          🖼️ إخفاء/إظهار الصور
+        </button>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="btn-export-txt" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 rounded-xl text-xs font-bold text-cyan-300">
+          📄 حفظ TXT
+        </button>
+        <button id="btn-export-html" class="bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 rounded-xl text-xs font-bold text-emerald-300">
+          💾 حفظ أوفلاين HTML
+        </button>
+        <button id="btn-print-pdf" class="bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 px-3 py-1.5 rounded-xl text-xs font-bold text-emerald-300">
+          🖨️ PDF
+        </button>
+      </div>
+    </section>
+
+    <!-- Translated Pages Feed -->
+    <section id="reader-feed" class="space-y-4"></section>
+
+  </main>
+
+  <!-- Settings Modal -->
+  <div id="settings-modal" class="no-print fixed inset-0 z-50 hidden items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-4 space-y-3.5 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h2 class="font-extrabold text-sm text-white">⚙️ إعدادات الـ API والمترجم</h2>
+        <button id="close-settings" class="text-slate-400 hover:text-white text-2xl leading-none">&times;</button>
+      </div>
+
+      <div class="space-y-1">
+        <label class="text-[11px] font-bold text-slate-300">مفتاح API (يدعم OpenRouter أو Gemini تلقائياً):</label>
+        <input id="set-apikey" type="password" placeholder="sk-or-... أو AIza..." class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" />
+        <p class="text-[10px] text-slate-400">إذا بدأ بـ sk-or- يعمل على OpenRouter، وإذا بدأ بـ AIza يعمل مباشرة على Gemini.</p>
+      </div>
+
+      <div class="space-y-1">
+        <label class="text-[11px] font-bold text-slate-300">اسم الموديل (Vision):</label>
+        <input id="set-model" type="text" placeholder="google/gemini-2.5-flash" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" />
+        <p class="text-[10px] text-slate-400">لـ OpenRouter: <code class="text-emerald-400">google/gemini-2.5-flash</code> أو <code class="text-emerald-400">google/gemini-3.8-flash</code><br/>لـ Gemini المباشر: <code class="text-cyan-400">gemini-2.5-flash</code></p>
+      </div>
+
+      <div class="space-y-1">
+        <label class="text-[11px] font-bold text-slate-300">الفاصل الزمني بين الشرائح (بالثواني):</label>
+        <select id="set-delay" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
+          <option value="0">0 ثانية — سريع (ممتاز لـ OpenRouter المدفوع)</option>
+          <option value="2">2 ثانية — متوسط</option>
+          <option value="4">4 ثوانٍ — آمن للباقة المجانية (Gemini المجاني)</option>
+        </select>
+      </div>
+
+      <button id="save-settings" class="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold py-2.5 rounded-xl text-xs">
+        💾 حفظ الإعدادات
+      </button>
+    </div>
+  </div>
+
+  <script src="app.js?v=1"></script>
+</body>
+</html>
