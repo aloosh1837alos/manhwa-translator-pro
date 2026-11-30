@@ -17,6 +17,7 @@ let slices = []; // { id, label, dataUrl, translation, status: 'pending'|'loadin
 let isRunning = false;
 let shouldStop = false;
 let showImages = true;
+let webtoonMode = true; // Default: Seamless Webtoon Mode (no gaps, floating translation)
 
 function loadJSON(key, fallback) {
   try {
@@ -66,6 +67,122 @@ customGlossary.value = settings.glossary || '';
 genrePreset.onchange = () => { settings.preset = genrePreset.value; saveJSON(SETTINGS_KEY, settings); };
 customGlossary.oninput = () => { settings.glossary = customGlossary.value; saveJSON(SETTINGS_KEY, settings); };
 
+// ===== INJECT FLOATING TRANSLATION DRAWER & MODE TOGGLE =====
+function initWebtoonUI() {
+  // Add mode toggle button to toolbar
+  const toggleImgBtn = document.getElementById('btn-toggle-imgs');
+  if (toggleImgBtn && !document.getElementById('btn-toggle-mode')) {
+    const modeBtn = document.createElement('button');
+    modeBtn.id = 'btn-toggle-mode';
+    modeBtn.className = 'bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 px-3 py-1.5 rounded-xl text-xs font-bold text-emerald-300';
+    modeBtn.textContent = '📱 وضع متصل (مفعّل)';
+    modeBtn.onclick = () => {
+      webtoonMode = !webtoonMode;
+      modeBtn.textContent = webtoonMode ? '📱 وضع متصل (مفعّل)' : '🗂️ وضع البطاقات';
+      renderFeed();
+      syncFloatingBtn();
+    };
+    toggleImgBtn.parentElement.prepend(modeBtn);
+  }
+
+  // Floating Translation Button
+  if (!document.getElementById('fab-translate')) {
+    const fab = document.createElement('button');
+    fab.id = 'fab-translate';
+    fab.className = 'no-print hidden fixed bottom-5 left-5 z-40 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold px-4 py-3 rounded-2xl shadow-xl shadow-emerald-500/30 text-xs flex items-center gap-2 transition active:scale-95';
+    fab.innerHTML = '<span>💬</span><span id="fab-label">الترجمة</span>';
+    fab.onclick = openTranslationDrawer;
+    document.body.appendChild(fab);
+  }
+
+  // Translation Bottom Drawer
+  if (!document.getElementById('trans-drawer')) {
+    const drawer = document.createElement('div');
+    drawer.id = 'trans-drawer';
+    drawer.className = 'no-print fixed inset-0 z-50 hidden';
+    drawer.innerHTML = `
+      <div id="trans-backdrop" class="absolute inset-0 bg-black/65 backdrop-blur-xs"></div>
+      <div class="absolute bottom-0 inset-x-0 max-w-3xl mx-auto bg-slate-950 border-t border-slate-800 rounded-t-3xl max-h-[75vh] flex flex-col shadow-2xl">
+        <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between shrink-0">
+          <div class="flex items-center gap-2">
+            <span class="text-emerald-400 font-extrabold text-sm">💬 ترجمة الفصل</span>
+            <span id="drawer-count" class="text-[11px] text-slate-400"></span>
+          </div>
+          <button id="close-drawer" class="w-8 h-8 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 text-lg flex items-center justify-center">&times;</button>
+        </div>
+        <div id="drawer-content" class="flex-1 overflow-y-auto p-4 space-y-3 text-sm leading-relaxed"></div>
+      </div>
+    `;
+    document.body.appendChild(drawer);
+    document.getElementById('trans-backdrop').onclick = closeTranslationDrawer;
+    document.getElementById('close-drawer').onclick = closeTranslationDrawer;
+  }
+}
+
+function syncFloatingBtn() {
+  const fab = document.getElementById('fab-translate');
+  if (!fab) return;
+  if (webtoonMode && slices.length > 0) {
+    fab.classList.remove('hidden');
+    const doneCount = slices.filter(s => s.status === 'done').length;
+    const lbl = document.getElementById('fab-label');
+    if (lbl) lbl.textContent = doneCount ? `الترجمة (${doneCount}/${slices.length})` : 'الترجمة';
+  } else {
+    fab.classList.add('hidden');
+  }
+}
+
+function openTranslationDrawer() {
+  renderDrawerContent();
+  document.getElementById('trans-drawer').classList.remove('hidden');
+}
+
+function closeTranslationDrawer() {
+  document.getElementById('trans-drawer').classList.add('hidden');
+}
+
+function renderDrawerContent() {
+  const box = document.getElementById('drawer-content');
+  const countEl = document.getElementById('drawer-count');
+  if (!box) return;
+
+  const doneCount = slices.filter(s => s.status === 'done').length;
+  if (countEl) countEl.textContent = `(${doneCount} / ${slices.length} مترجم)`;
+
+  if (!slices.length) {
+    box.innerHTML = '<div class="text-center text-slate-500 py-8 text-xs">لا توجد صفحات بعد.</div>';
+    return;
+  }
+
+  box.innerHTML = slices.map(s => {
+    let content = '<span class="text-slate-500 text-xs">بانتظار الترجمة...</span>';
+    if (s.status === 'loading') content = '<span class="text-cyan-300 text-xs animate-pulse">🤖 جاري الترجمة...</span>';
+    else if (s.status === 'error') content = `<span class="text-rose-400 text-xs">⚠️ ${esc(s.error)}</span>`;
+    else if (s.translation) content = `<div class="whitespace-pre-wrap text-slate-100">${esc(s.translation)}</div>`;
+
+    return `
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-1.5">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] font-extrabold text-emerald-400">#${s.id + 1} — ${esc(s.label)}</span>
+          <button data-retry-id="${s.id}" class="drawer-retry bg-slate-800 hover:bg-slate-700 text-slate-300 px-2 py-0.5 rounded-lg text-[10px] font-bold">🔄 إعادة</button>
+        </div>
+        ${content}
+      </div>
+    `;
+  }).join('');
+
+  box.querySelectorAll('.drawer-retry').forEach(btn => {
+    btn.onclick = async () => {
+      const s = slices.find(x => x.id === Number(btn.dataset.retryId));
+      if (s) {
+        if (!settings.apiKey) return openSettings();
+        await translateSingleSlice(s);
+        renderDrawerContent();
+      }
+    };
+  });
+}
+
 // ===== SETTINGS MODAL =====
 function openSettings() {
   setApikey.value = settings.apiKey || '';
@@ -95,102 +212,20 @@ function naturalSort(a, b) {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 }
 
-// ===== SMART GUTTER DETECTION (CUT ONLY ON EMPTY SPACE BETWEEN PANELS) =====
+// ===== IMAGE PROCESSING (NO SLICING FOR REGULAR IMAGES) =====
 const MAX_WIDTH = 1050;
-const SLICE_HEIGHT = 2200;
+const PDF_CHUNK_HEIGHT = 2200; // Internal canvas chunk for massive Safari PDFs (displayed seamlessly with 0 gap)
 
-function findBestGutterY(canvas, minCutY, maxCutY) {
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  const w = canvas.width;
-  const startY = Math.max(10, Math.floor(minCutY));
-  const endY = Math.min(canvas.height - 10, Math.floor(maxCutY));
-  if (endY <= startY) return Math.min(canvas.height, Math.floor(maxCutY));
-
-  const bandH = endY - startY;
-  const imgData = ctx.getImageData(0, startY, w, bandH).data;
-  const stepX = Math.max(4, Math.floor(w / 60)); // sample ~60 points across width
-
-  let bestY = endY;
-  let bestScore = Infinity;
-
-  for (let row = 0; row < bandH; row += 2) {
-    const rowOffset = row * w * 4;
-    const r0 = imgData[rowOffset];
-    const g0 = imgData[rowOffset + 1];
-    const b0 = imgData[rowOffset + 2];
-
-    let diffSum = 0;
-    let samples = 0;
-    for (let x = stepX; x < w; x += stepX) {
-      const idx = rowOffset + x * 4;
-      diffSum += Math.abs(imgData[idx] - r0) + Math.abs(imgData[idx + 1] - g0) + Math.abs(imgData[idx + 2] - b0);
-      samples++;
-    }
-
-    const avgDiff = diffSum / Math.max(1, samples);
-    // Prefer uniform solid rows (white/black gutters) and slightly prefer lower rows to maximize slice length
-    const score = avgDiff - (row / bandH) * 0.5;
-    if (score < bestScore) {
-      bestScore = score;
-      bestY = startY + row;
-      if (avgDiff < 1.5 && row > bandH * 0.35) {
-        // Found a completely clean solid gutter
-        bestY = startY + row;
-        break;
-      }
-    }
-  }
-  return bestY;
-}
-
-function cropCanvasTop(srcCanvas, height) {
-  const c = document.createElement('canvas');
-  c.width = srcCanvas.width;
-  c.height = height;
-  c.getContext('2d').drawImage(srcCanvas, 0, 0, srcCanvas.width, height, 0, 0, srcCanvas.width, height);
-  return c;
-}
-
-// ===== IMAGE SLICING (SMART) =====
-function sliceImageElement(img, baseName) {
-  const out = [];
+function processRegularImage(img, baseName) {
   const scale = Math.min(1, MAX_WIDTH / img.width);
   const targetW = Math.round(img.width * scale);
   const targetH = Math.round(img.height * scale);
 
-  if (targetH <= SLICE_HEIGHT + 350) {
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    canvas.getContext('2d').drawImage(img, 0, 0, targetW, targetH);
-    out.push({ label: baseName, dataUrl: canvas.toDataURL('image/jpeg', 0.84) });
-    return out;
-  }
-
-  let y = 0;
-  let part = 1;
-  while (y < targetH) {
-    const remaining = targetH - y;
-    const renderH = Math.min(SLICE_HEIGHT + 350, remaining);
-    if (renderH < 120 && out.length > 0) break;
-
-    const temp = document.createElement('canvas');
-    temp.width = targetW;
-    temp.height = renderH;
-    temp.getContext('2d').drawImage(img, 0, y / scale, img.width, renderH / scale, 0, 0, targetW, renderH);
-
-    let cutH = renderH;
-    if (remaining > SLICE_HEIGHT + 350) {
-      cutH = findBestGutterY(temp, SLICE_HEIGHT - 600, renderH - 20);
-    }
-
-    const finalCanvas = cutH < renderH ? cropCanvasTop(temp, cutH) : temp;
-    out.push({ label: `${baseName} (جزء ${part})`, dataUrl: finalCanvas.toDataURL('image/jpeg', 0.84) });
-
-    y += cutH; // Zero overlap!
-    part++;
-  }
-  return out;
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  canvas.getContext('2d').drawImage(img, 0, 0, targetW, targetH);
+  return [{ label: baseName, dataUrl: canvas.toDataURL('image/jpeg', 0.85) }];
 }
 
 function blobToImage(blob) {
@@ -203,14 +238,14 @@ function blobToImage(blob) {
   });
 }
 
-// ===== PDF TO SMART-SLICED IMAGES (SAFARI FULL-PAGE SAFE) =====
+// ===== PDF PROCESSING (SEAMLESS ZERO-OVERLAP RENDERING) =====
 async function processPDFFile(file) {
   const buf = await file.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
   const out = [];
 
   for (let p = 1; p <= pdf.numPages; p++) {
-    statusText.textContent = `📄 جاري التقطيع الذكي لصفحة PDF رقم ${p} من ${pdf.numPages}...`;
+    statusText.textContent = `📄 جاري تجهيز صفحة PDF رقم ${p} من ${pdf.numPages}...`;
     const page = await pdf.getPage(p);
     const baseVp = page.getViewport({ scale: 1 });
     const scale = Math.min(2.0, MAX_WIDTH / baseVp.width);
@@ -222,40 +257,32 @@ async function processPDFFile(file) {
     let y = 0;
     let part = 1;
     while (y < totalH) {
-      const remaining = totalH - y;
-      const renderH = Math.min(SLICE_HEIGHT + 350, remaining);
-      if (renderH < 120 && out.length > 0) break;
+      const h = Math.min(PDF_CHUNK_HEIGHT, totalH - y);
+      if (h < 80 && out.length > 0) break;
 
-      const temp = document.createElement('canvas');
-      temp.width = totalW;
-      temp.height = renderH;
-      const ctx = temp.getContext('2d');
+      const canvas = document.createElement('canvas');
+      canvas.width = totalW;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, totalW, renderH);
+      ctx.fillRect(0, 0, totalW, h);
 
       ctx.save();
       ctx.translate(0, -y);
       await page.render({ canvasContext: ctx, viewport: vp }).promise;
       ctx.restore();
 
-      let cutH = renderH;
-      if (remaining > SLICE_HEIGHT + 350) {
-        cutH = findBestGutterY(temp, SLICE_HEIGHT - 600, renderH - 20);
-      }
+      const lbl = pdf.numPages === 1 ? `جزء ${part}` : `صفحة ${p} (${part})`;
+      out.push({ label: lbl, dataUrl: canvas.toDataURL('image/jpeg', 0.85) });
 
-      const finalCanvas = cutH < renderH ? cropCanvasTop(temp, cutH) : temp;
-      const lbl = pdf.numPages === 1 ? `شريحة ${part}` : `صفحة ${p} - جزء ${part}`;
-      out.push({ label: lbl, dataUrl: finalCanvas.toDataURL('image/jpeg', 0.84) });
-
-      if (remaining <= SLICE_HEIGHT + 350) break;
-      y += cutH; // Zero overlap!
+      y += h; // Zero overlap so images connect seamlessly!
       part++;
     }
   }
   return out;
 }
 
-// ===== ZIP TO SLICED IMAGES =====
+// ===== ZIP PROCESSING (NO SLICING) =====
 async function processZIPFile(file) {
   const zip = await JSZip.loadAsync(file);
   const imgNames = Object.keys(zip.files)
@@ -264,11 +291,11 @@ async function processZIPFile(file) {
 
   const out = [];
   for (let i = 0; i < imgNames.length; i++) {
-    statusText.textContent = `📦 جاري استخراج وتجهيز الصورة ${i + 1} من ${imgNames.length}...`;
+    statusText.textContent = `📦 جاري استخراج الصورة ${i + 1} من ${imgNames.length}...`;
     const blob = await zip.files[imgNames[i]].async('blob');
     const img = await blobToImage(blob);
     const cleanName = imgNames[i].split('/').pop();
-    out.push(...sliceImageElement(img, cleanName));
+    out.push(...processRegularImage(img, cleanName));
   }
   return out;
 }
@@ -282,9 +309,9 @@ fileInput.onchange = async e => {
   readerFeed.innerHTML = '';
   toolbar.classList.add('hidden');
   progressWrap.classList.remove('hidden');
-  progressBar.style.width = '10%';
+  progressBar.style.width = '15%';
   progressPct.textContent = '...';
-  statusText.textContent = '⏳ جاري التقطيع الذكي لصفحات الفصل...';
+  statusText.textContent = '⏳ جاري تجهيز الفصل بالوضع المتصل...';
   btnStart.disabled = true;
 
   try {
@@ -300,7 +327,7 @@ fileInput.onchange = async e => {
       } else if (f.type.startsWith('image/')) {
         statusText.textContent = `🖼️ جاري تجهيز الصورة ${i + 1} من ${sorted.length}...`;
         const img = await blobToImage(f);
-        rawItems.push(...sliceImageElement(img, `صفحة ${i + 1}`));
+        rawItems.push(...processRegularImage(img, `صفحة ${i + 1}`));
       }
     }
 
@@ -320,10 +347,11 @@ fileInput.onchange = async e => {
     }
 
     fileSummary.classList.remove('hidden');
-    fileSummaryText.textContent = `✅ تم التقطيع الذكي إلى ${slices.length} شريحة نظيفة وجاهزة للترجمة.`;
+    fileSummaryText.textContent = `✅ جاهز بالوضع المتصل (${slices.length} صفحة/جزء بدون فواصل).`;
     btnStart.disabled = false;
     toolbar.classList.remove('hidden');
     renderFeed();
+    syncFloatingBtn();
   } catch (err) {
     progressWrap.classList.add('hidden');
     alert(`تعذر قراءة الملف: ${err.message}`);
@@ -339,11 +367,32 @@ btnClearFiles.onclick = () => {
   progressWrap.classList.add('hidden');
   readerFeed.innerHTML = '';
   btnStart.disabled = true;
+  syncFloatingBtn();
 };
 
-// ===== RENDER READER FEED =====
+// ===== RENDER READER FEED (WEBTOON MODE vs CARDS MODE) =====
 function renderFeed() {
   readerFeed.innerHTML = '';
+
+  if (webtoonMode) {
+    readerFeed.className = 'rounded-2xl overflow-hidden bg-black';
+    slices.forEach(s => {
+      if (!showImages) return;
+      const img = document.createElement('img');
+      img.src = s.dataUrl;
+      img.className = 'w-full h-auto block m-0 p-0 border-0';
+      img.loading = 'lazy';
+      readerFeed.appendChild(img);
+    });
+    if (!showImages) {
+      readerFeed.className = 'space-y-3';
+      readerFeed.innerHTML = '<div class="text-center text-slate-400 text-xs py-6">الصور مخفية — اضغط على زر 💬 الترجمة بالأسفل لقراءة الحوارات.</div>';
+    }
+    return;
+  }
+
+  // Cards Mode
+  readerFeed.className = 'space-y-4';
   slices.forEach(s => {
     const card = document.createElement('article');
     card.id = `slice-card-${s.id}`;
@@ -355,6 +404,11 @@ function renderFeed() {
 }
 
 function updateCard(s) {
+  syncFloatingBtn();
+  const drawerOpen = !document.getElementById('trans-drawer')?.classList.contains('hidden');
+  if (drawerOpen) renderDrawerContent();
+
+  if (webtoonMode) return;
   const card = document.getElementById(`slice-card-${s.id}`);
   if (!card) return;
   card.innerHTML = buildCardInnerHTML(s);
@@ -367,7 +421,7 @@ function buildCardInnerHTML(s) {
   if (s.status === 'done') badge = '<span class="text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-lg">✅ مترجم</span>';
   if (s.status === 'error') badge = '<span class="text-[10px] bg-rose-500/20 text-rose-300 px-2 py-0.5 rounded-lg">⚠️ خطأ</span>';
 
-  let bodyHtml = '<div class="text-xs text-slate-500">لم تُترجم هذه الشريحة بعد.</div>';
+  let bodyHtml = '<div class="text-xs text-slate-500">لم تُترجم هذه الصفحة بعد.</div>';
   if (s.status === 'loading') {
     bodyHtml = '<div class="text-xs text-cyan-300">جاري قراءة الفقاعات وترجمتها للعربية...</div>';
   } else if (s.status === 'error') {
@@ -438,8 +492,8 @@ async function callVisionAPI(dataUrl, prevContext = '') {
   const rawModel = (settings.model || 'google/gemini-2.5-flash').trim();
   const sysPrompt = buildSystemPrompt();
   const userText = prevContext
-    ? `ترجم كل النصوص والفقاعات في هذه الشريحة إلى العربية.\n(سياق آخر حوارين من الشريحة السابقة للحفاظ على الترابط فقط، لا تعِد ترجمتهما:\n${prevContext})`
-    : 'ترجم كل النصوص والفقاعات في هذه الشريحة إلى العربية بالترتيب من الأعلى للأسفل.';
+    ? `ترجم كل النصوص والفقاعات في هذه الصورة إلى العربية.\n(سياق آخر حوارين من الجزء السابق للحفاظ على الترابط فقط، لا تعِد ترجمتهما:\n${prevContext})`
+    : 'ترجم كل النصوص والفقاعات في هذه الصورة إلى العربية بالترتيب من الأعلى للأسفل.';
 
   // 1) Direct Gemini API
   if (!apiKey.startsWith('sk-or-')) {
@@ -534,7 +588,7 @@ btnStart.onclick = async () => {
     }
 
     const pct = Math.round(((i + 1) / slices.length) * 100);
-    statusText.textContent = `🤖 جاري ترجمة الشريحة ${i + 1} من ${slices.length}...`;
+    statusText.textContent = `🤖 جاري ترجمة الجزء ${i + 1} من ${slices.length}...`;
     progressPct.textContent = `${pct}%`;
     progressBar.style.width = `${pct}%`;
 
@@ -552,7 +606,7 @@ btnStart.onclick = async () => {
   isRunning = false;
   btnStart.disabled = false;
   btnStop.classList.add('hidden');
-  statusText.textContent = shouldStop ? '⏹️ تم إيقاف الترجمة (تقدر تكمل من نفس النقطة بالضغط على ابدأ).' : '✅ اكتملت ترجمة الفصل بالكامل!';
+  statusText.textContent = shouldStop ? '⏹️ تم إيقاف الترجمة (تقدر تكمل من نفس النقطة بالضغط على ابدأ).' : '✅ اكتملت ترجمة الفصل بالكامل! اضغط زر 💬 الترجمة بالأسفل.';
 };
 
 btnStop.onclick = () => { shouldStop = true; };
@@ -592,3 +646,6 @@ document.getElementById('btn-export-html').onclick = () => {
 };
 
 document.getElementById('btn-print-pdf').onclick = () => window.print();
+
+// Init
+initWebtoonUI();
